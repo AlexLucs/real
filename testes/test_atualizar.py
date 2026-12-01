@@ -106,6 +106,16 @@ class Base(unittest.TestCase):
         return codigo, out.getvalue()
 
 
+class TestDatasBCB(unittest.TestCase):
+    def test_data_precisa_ser_dia_01_valido(self):
+        self.assertEqual(A.ler_bcb([{"data": "01/09/2026", "valor": "0.48"}]), [(2026, 9, 0.48)])
+        for data in ("99/09/2026", "00/09/2026", "31/02/2026", "15/09/2026",
+                     "01/13/2026", "1/9/2026", "2026-09-01", None):
+            with self.subTest(data=data):
+                with self.assertRaises(ValueError):
+                    A.ler_bcb([{"data": data, "valor": "0.48"}])
+
+
 class TestPlanilha(Base):
     def test_serie_basica(self):
         s = self.serie
@@ -193,6 +203,33 @@ class TestCLI(Base):
         self.assertEqual(cod, 1, out)
         self.assertIn("JSON invalido", out)
         self.assertNotIn("Traceback", out)
+
+    def test_verificar_com_serie_de_formato_inesperado_nao_quebra(self):
+        self.assertEqual(self.cli("--so-html")[0], 0)
+        caminho = os.path.join(self.dir, "index.html")
+        with open(caminho, encoding="utf-8") as fh:
+            original = fh.read()
+        serie = re.search(r"/\*__SERIE__\*/(\[.*?\]);", original, re.S).group(1)
+        for troca in ("[1]", "{}", "[[199406]]", '[["199406", 857.29]]', "[[199406, true]]", "5"):
+            with self.subTest(troca=troca):
+                with open(caminho, "w", encoding="utf-8") as fh:
+                    fh.write(original.replace(serie, troca, 1))
+                cod, out = self.cli("--verificar")
+                self.assertEqual(cod, 1, out)
+                self.assertNotIn("Traceback", out)
+
+    def test_planilha_sem_grafico_nao_e_atualizada(self):
+        with zipfile.ZipFile(self.ods) as z:
+            itens = [(i, z.read(i.filename)) for i in z.infolist()
+                     if not i.filename.startswith("Object")]
+        with zipfile.ZipFile(self.ods, "w") as w:
+            for i, dados in itens:
+                w.writestr(i, dados)
+        antes = self.bytes_ods()
+        cod, out = self.cli("--fonte", self.json("normal.json", self.reg), "--sem-html")
+        self.assertEqual(cod, 1, out)
+        self.assertIn("Grafico", out)
+        self.assertEqual(self.bytes_ods(), antes)
 
 
     def test_saida_separada_sem_meses_novos(self):
