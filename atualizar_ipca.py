@@ -888,7 +888,9 @@ def gerar_html(serie, meta, pasta_script, destino=None):
     destino = destino or os.path.join(pasta_script, PAGINA)
     fd, tmp = temporario_ao_lado(destino, ".html")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        # newline="\n": o mesmo arquivo no Windows e no Actions (senao o fim de
+        # linha muda e o Git ve todas as linhas trocadas sem dado novo)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(html)
         substituir(tmp, destino)
     finally:
