@@ -483,6 +483,17 @@ class TestPagina(Base):
         self.assertNotIn('<span id="via">Banco Central', html)
         self.assertIn('"Poder de compra ganho"', html)
 
+    def test_pagina_sempre_com_fim_de_linha_lf(self):
+        # modelo com CRLF (como num checkout do Windows) tambem tem que gerar LF
+        caminho = os.path.join(self.dir, "modelo.html")
+        with open(caminho, "rb") as fh:
+            dados = fh.read().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        with open(caminho, "wb") as fh:
+            fh.write(dados)
+        self.assertEqual(self.cli("--so-html")[0], 0)
+        with open(os.path.join(self.dir, "index.html"), "rb") as fh:
+            self.assertNotIn(b"\r", fh.read())
+
     def test_tres_abas_com_cedula_encolhida_no_meio(self):
         self.assertEqual(self.cli("--so-html")[0], 0)
         with open(os.path.join(self.dir, "index.html"), encoding="utf-8") as fh:
