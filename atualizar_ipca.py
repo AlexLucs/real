@@ -133,6 +133,8 @@ JANELA_MESES = 24      # quantos meses antes do ultimo da planilha pedir de novo
 LIMITE_VARIACAO = 10.0  # |variacao mensal| acima disso (em %) e tida como erro
 TOLERANCIA_REVISAO = 0.015  # p.p.; a variacao implicita na planilha fica a
                             # menos de 0,001 p.p. da publicada
+# Marcadores do IBGE para "sem dado"; qualquer outro texto e resposta inesperada
+AUSENTE_IBGE = ("...", "-")
 TOLERANCIA_AUDITORIA = 0.015  # pontos de indice; o encadeamento admite +-0,01
 DIA_DIVULGACAO = 15     # a partir deste dia, o IPCA do mes anterior ja deve existir
 
@@ -266,6 +268,8 @@ def ler_bcb(dados):
             v = float(valor)
         except (TypeError, ValueError):
             raise ValueError(f"valor nao numerico em {data}: {valor!r}") from None
+        if not math.isfinite(v):
+            raise ValueError(f"valor nao finito em {data}: {valor!r}")
         serie.append((int(m.group(2)), int(m.group(1)), v))
     return serie
 
@@ -276,12 +280,16 @@ def ler_ibge(dados):
         raise ValueError("a resposta nao e uma lista com resultados")
     serie = []
     for periodo, valor in dados[0]["resultados"][0]["series"][0]["serie"].items():
+        if not re.fullmatch(r"\d{4}(0[1-9]|1[0-2])", periodo):
+            raise ValueError(f"periodo invalido: {periodo!r}")
+        if isinstance(valor, str) and valor.strip() in AUSENTE_IBGE:
+            continue        # marcador oficial de mes sem dado
         try:
             v = float(valor)
         except (TypeError, ValueError):
-            continue        # "..." ou "-": mes ainda sem dado
-        if not re.fullmatch(r"\d{4}(0[1-9]|1[0-2])", periodo):
-            raise ValueError(f"periodo invalido: {periodo!r}")
+            raise ValueError(f"valor nao numerico em {periodo}: {valor!r}") from None
+        if not math.isfinite(v):
+            raise ValueError(f"valor nao finito em {periodo}: {valor!r}")
         serie.append((int(periodo[:4]), int(periodo[4:]), v))
     return serie
 
@@ -316,8 +324,9 @@ def ler_arquivo(caminho):
 def fontes_online(desde):
     """[(nome, url, leitor), ...] na ordem de preferencia: BCB, depois IBGE."""
     a, m = desde
+    ha, hm, hd = hoje_utc()
     url_bcb = (f"{URL_BCB}?formato=json&dataInicial=01/{m:02d}/{a}"
-               f"&dataFinal={time.strftime('%d/%m/%Y')}")
+               f"&dataFinal={hd:02d}/{hm:02d}/{ha}")
     return [(FONTE_BCB, url_bcb, ler_bcb),
             (FONTE_IBGE, URL_IBGE.format(periodos=f"-{JANELA_MESES + 12}"), ler_ibge)]
 
@@ -505,6 +514,10 @@ def auditar(caminho_ods):
         indisponivel(f"Auditoria nao realizada: {nome} nao respondeu ({e}).")
     except (KeyError, IndexError, TypeError, AttributeError, ValueError) as e:
         incompleta(f"Auditoria nao realizada: resposta inesperada ({type(e).__name__}: {e}).")
+    invalidos = sorted(c for c, v in oficial.items() if v <= 0)
+    if invalidos:
+        incompleta("Auditoria nao realizada: numero-indice nao positivo em "
+                   + ", ".join(rotulo(c // 100, c % 100) for c in invalidos[:6]) + ".")
     faltam = [c for c, _ in alvo if c not in oficial]
     comparados = [(c, v, oficial[c]) for c, v in alvo if c in oficial]
     if not comparados:
@@ -738,6 +751,10 @@ def conferir_conteudo(content_xml, n, ultima_linha_nova):
     return problemas
 
 
+MIMETYPE_ODS = b"application/vnd.oasis.opendocument.spreadsheet"
+COMPONENTES_ODS = ("content.xml", "styles.xml", "meta.xml", "settings.xml", "META-INF/manifest.xml")
+
+
 def verificar_ods(caminho, antes, n, ultimo, ultima_linha_nova, grafico_nome):
     """Confere o .ods recem-gravado. Devolve a lista de problemas (vazia = ok)."""
     problemas = []
@@ -746,9 +763,19 @@ def verificar_ods(caminho, antes, n, ultimo, ultima_linha_nova, grafico_nome):
         conteudo = {i.filename: z.read(i.filename) for i in infos}
         if z.testzip() is not None:
             problemas.append("pacote ZIP corrompido")
-    if "mimetype" in conteudo and (infos[0].filename != "mimetype"
-                                   or infos[0].compress_type != zipfile.ZIP_STORED):
+    if conteudo.get("mimetype") != MIMETYPE_ODS:
+        problemas.append("'mimetype' ausente ou com conteudo errado")
+    elif infos[0].filename != "mimetype" or infos[0].compress_type != zipfile.ZIP_STORED:
         problemas.append("'mimetype' nao e a primeira entrada sem compressao")
+    for nome in COMPONENTES_ODS:
+        if nome not in conteudo:
+            problemas.append(f"componente obrigatorio ausente: {nome}")
+    for nome, dados in conteudo.items():
+        if nome.endswith((".xml", ".rdf")):
+            try:
+                ET.fromstring(dados)
+            except ET.ParseError as e:
+                problemas.append(f"XML mal-formado em {nome}: {e}")
     try:
         depois = contagens(conteudo, grafico_nome)
     except (ET.ParseError, ValueError) as e:
@@ -805,8 +832,8 @@ def montar_html(serie, meta, pasta_script):
         html = fh.read()
 
     dados = "[" + ",".join(f"[{c},{v:g}]" for c, v in serie_pagina(serie)) + "]"
-    if MARCA_SERIE not in html:
-        aviso(f"marcador {MARCA_SERIE} ausente em {MODELO}; "
+    if html.count(MARCA_SERIE) != 1:
+        aviso(f"marcador {MARCA_SERIE} ausente ou repetido em {MODELO}; "
               "a pagina HTML nao foi gerada.")
         return None
 
@@ -820,11 +847,37 @@ def montar_html(serie, meta, pasta_script):
         return None
 
     # metadados da coleta: objeto plano, vai ate o primeiro "};"
-    if MARCA_META in html:
-        js = json.dumps(meta, ensure_ascii=False, sort_keys=True).replace("</", "<\\/")
-        html = re.sub(re.escape(MARCA_META) + r"\s*\{.*?\};",
-                      lambda _: MARCA_META + js + ";", html, count=1, flags=re.S)
+    if html.count(MARCA_META) != 1:
+        aviso(f"marcador {MARCA_META} ausente ou repetido em {MODELO}; "
+              "a pagina HTML nao foi gerada.")
+        return None
+    js = json.dumps(meta, ensure_ascii=False, sort_keys=True).replace("</", "<\\/")
+    # objeto plano numa linha so: um "{" sem fechamento nao pode engolir o codigo seguinte
+    html, trocas = re.subn(re.escape(MARCA_META) + r"\s*\{[^{}\n]*\};",
+                           lambda _: MARCA_META + js + ";", html, count=1)
+    if not trocas:
+        aviso(f"o objeto apos {MARCA_META} em {MODELO} nao termina com '}};'; "
+              "a pagina HTML nao foi gerada.")
+        return None
     return html
+
+
+def temporario_ao_lado(destino, sufixo):
+    """Cria um temporario na MESMA pasta do destino: assim os.replace e uma
+    renomeacao atomica (um temporario em outro volume viraria copia)."""
+    pasta = os.path.dirname(os.path.abspath(destino))
+    return tempfile.mkstemp(suffix=sufixo, prefix=".tmp_", dir=pasta)
+
+
+def substituir(tmp, destino):
+    """Troca o destino pelo temporario de uma vez, mantendo as permissoes do
+    arquivo antigo (ou as padrao, se ele nao existir; mkstemp cria com 0600)."""
+    if os.path.exists(destino):
+        shutil.copymode(destino, tmp)
+    else:
+        mascara = os.umask(0); os.umask(mascara)
+        os.chmod(tmp, 0o666 & ~mascara)
+    os.replace(tmp, destino)
 
 
 def gerar_html(serie, meta, pasta_script, destino=None):
@@ -833,8 +886,14 @@ def gerar_html(serie, meta, pasta_script, destino=None):
     if html is None:
         return None
     destino = destino or os.path.join(pasta_script, PAGINA)
-    with open(destino, "w", encoding="utf-8") as fh:
-        fh.write(html)
+    fd, tmp = temporario_ao_lado(destino, ".html")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(html)
+        substituir(tmp, destino)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     print(f"Pagina gerada: {destino} ({len(serie)} meses, "
           f"ate {rotulo(serie[-1][0] // 100, serie[-1][0] % 100)})")
     return destino
@@ -861,8 +920,14 @@ def verificar(caminho_ods, pasta_script, destino=None):
             atual = fh.read()
         if atual != esperado:
             m = re.search(re.escape(MARCA_SERIE) + r"(\[.*?\]);", atual, re.S)
-            serie_html = json.loads(m.group(1)) if m else None
-            if serie_html != serie_pagina(serie):
+            try:
+                serie_html = json.loads(m.group(1)) if m else None
+            except json.JSONDecodeError as e:
+                serie_html = e
+            if isinstance(serie_html, json.JSONDecodeError):
+                erros.append(f"serie do {os.path.basename(destino)} ilegivel "
+                             f"(JSON invalido: {serie_html})")
+            elif serie_html != serie_pagina(serie):
                 n = len([c for c, _ in serie_html or [] if c != MES_BASE])
                 erros.append(f"a serie do {os.path.basename(destino)} ({n} meses) "
                              f"difere da planilha ({len(serie)} meses)")
@@ -892,12 +957,16 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
                          and n.startswith("Object")), None)
     grafico = conteudo[grafico_nome].decode("utf-8") if grafico_nome else None
 
-    # ---- descobre a ultima linha preenchida --------------------------------
-    linhas = [int(m) for m in re.findall(r'of:=\[\.B(\d+)\]/', content)]
+    # ---- descobre a ultima linha preenchida (so dentro da Planilha1) ----------
+    try:
+        p1 = content[slice(*trecho_planilha1(content))]
+    except ValueError:
+        falhar("Aba Planilha1 nao encontrada na planilha.")
+    linhas = [int(m) for m in re.findall(r'of:=\[\.B(\d+)\]/', p1)]
     if not linhas:
         falhar("Nao encontrei a serie na planilha (formula =B/base).")
     ultima_linha = max(linhas)
-    divisores = set(re.findall(r'of:=\[\.B\d+\]/([\d.]+)', content))
+    divisores = set(re.findall(r'of:=\[\.B\d+\]/([\d.]+)', p1))
     if divisores != {num(BASE)}:
         falhar(f"Formulas da coluna C com divisor {sorted(divisores)}; esperado so "
                f"{num(BASE)} (base junho/1994). A planilha precisa ser migrada.")
@@ -907,7 +976,7 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
         r'<text:p>([a-zçã]+ \d{4})</text:p></table:table-cell>'
         r'<table:table-cell[^>]*office:value="([\d.]+)"[^>]*>'
         r'(?:(?!</table:table-row>).)*?of:=\[\.B%d\]' % ultima_linha,
-        content, re.S)
+        p1, re.S)
     if not m:
         falhar("Nao consegui ler o ultimo mes da serie.")
     ultimo_rotulo, ultimo_indice = m.group(1), float(m.group(2))
@@ -956,6 +1025,9 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
                 if (a, me) > (ultimo_ano, ultimo_mes)]
     if not faltando:
         print("Nada a fazer: a planilha ja esta no mes mais recente publicado.")
+        if not simular and os.path.abspath(caminho_saida) != os.path.abspath(caminho_entrada):
+            shutil.copyfile(caminho_entrada, caminho_saida)   # a saida pedida fica igual a entrada
+            print(f"Copiada sem alteracoes para {caminho_saida}")
         return False
     if faltando[0][:2] != mes_seguinte(ultimo_ano, ultimo_mes):
         falhar(f"Lacuna: a planilha vai ate {ultimo_rotulo}, mas a fonte so "
@@ -1067,13 +1139,13 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
     # ---- proveniencia: data e fonte da coleta nas propriedades -------------
     if "meta.xml" in conteudo:
         conteudo["meta.xml"] = gravar_meta(conteudo["meta.xml"].decode("utf-8"), {
-            PROP_COLETA: time.strftime("%Y-%m-%d"),
+            PROP_COLETA: "%04d-%02d-%02d" % hoje_utc(),
             PROP_FONTE: nome_fonte,
             PROP_CONFERENCIA: status_conf,
         }).encode("utf-8")
 
     # ---- grava num temporario, confere e so entao substitui ---------------
-    fd, tmp = tempfile.mkstemp(suffix=".ods")
+    fd, tmp = temporario_ao_lado(caminho_saida, ".ods")
     os.close(fd)
     try:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
@@ -1093,7 +1165,7 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
                 print(f"ERRO: {p}"); anotacao("error", p)
             falhar("O arquivo novo nao passou na conferencia; "
                      f"{caminho_saida} nao foi alterado.")
-        shutil.move(tmp, caminho_saida)
+        substituir(tmp, caminho_saida)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
