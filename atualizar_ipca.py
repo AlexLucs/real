@@ -1050,7 +1050,15 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
     if not faltando:
         print("Nada a fazer: a planilha ja esta no mes mais recente publicado.")
         if not simular and os.path.abspath(caminho_saida) != os.path.abspath(caminho_entrada):
-            shutil.copyfile(caminho_entrada, caminho_saida)   # a saida pedida fica igual a entrada
+            # a saida pedida fica igual a entrada, gravada como as demais: temporario + troca
+            fd, tmp = temporario_ao_lado(caminho_saida, ".ods")
+            os.close(fd)
+            try:
+                shutil.copyfile(caminho_entrada, tmp)
+                substituir(tmp, caminho_saida)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
             print(f"Copiada sem alteracoes para {caminho_saida}")
         return False
     if faltando[0][:2] != mes_seguinte(ultimo_ano, ultimo_mes):
