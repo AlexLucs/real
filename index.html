@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Quanto vale o Real</title>
-<!-- Endereço principal: scire.win/real (Worker da Cloudflare que serve o GitHub Pages) -->
+<!-- Endereço principal: scire.win/real -->
 <link rel="canonical" href="https://scire.win/real/">
-<!-- Ícone da aba: caminho relativo, funciona em scire.win/real/ e alexlucs.github.io/real/ -->
+<!-- Ícone da aba: caminho relativo -->
 <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48 256x256">
 <script>
 /* Aplica o tema salvo antes de pintar, para não piscar. Valores: auto | light | dark */
@@ -158,7 +158,7 @@ footer{display:flex;justify-content:space-between;align-items:baseline;gap:24px;
     <span>Fonte: IPCA/IBGE<span id="via">; fonte da última coleta não registrada</span><span id="coleta"></span>. Último mês disponível: <span id="ult"></span>.
       Do início do mês inicial ao fim do final, como na calculadora do IBGE; base: índice de junho/1994 = 857,29.</span>
     <!-- Versão da página (SemVer): mudar à mão ao alterar o modelo.html -->
-    <span class="versao" title="Versão da página">v2.0.4</span>
+    <span class="versao" title="Versão da página">v2.0.5</span>
   </footer>
 </div>
 
@@ -208,14 +208,14 @@ mostrarTema();
    A aba fica no endereço (#nota, #encolhida ou #grafico); sem hash, abre a cédula cortada. ---- */
 const ABAS=[...document.querySelectorAll('.tabs [role="tab"]')];
 let vista=ABAS.some(t=>"#"+t.dataset.v===location.hash)?location.hash.slice(1):"nota";
-function mostrarVista(){
+function mostrarVista(redesenhar=true){
   ABAS.forEach(t=>{
     const on=t.dataset.v===vista;
     $(t.getAttribute("aria-controls")).hidden=!on;
     t.setAttribute("aria-selected",String(on));
     t.tabIndex=on?0:-1;                  // só a aba ativa entra na ordem do Tab
   });
-  desenhar();
+  if(redesenhar) desenhar();
 }
 function irPara(v,foco){
   vista=v; history.replaceState(null,"","#"+vista); mostrarVista();
@@ -429,8 +429,9 @@ $("fim").addEventListener("change",render);
 $("vGraf").addEventListener("mousemove",hover);
 $("vGraf").addEventListener("mouseleave",semHover);
 addEventListener("resize",desenhar);
+// Abertura: primeiro mostra a aba certa (sem desenhar), depois render() desenha uma vez só
+mostrarVista(false);
 render();
-mostrarVista();
 </script>
 
 </body>

@@ -103,6 +103,7 @@ O script e idempotente: rodar duas vezes seguidas nao duplica nada.
 """
 
 import argparse
+import datetime
 import json
 import math
 import os
@@ -261,16 +262,22 @@ def ler_bcb(dados):
     for item in dados:
         data = item.get("data") if isinstance(item, dict) else None
         valor = item.get("valor") if isinstance(item, dict) else None
-        m = re.fullmatch(r"\d{2}/(\d{2})/(\d{4})", str(data or "").strip())
-        if not m or not 1 <= int(m.group(1)) <= 12:
-            raise ValueError(f"data invalida no registro {item!r}")
+        # serie mensal: o SGS data cada mes no dia 01; strptime confere o calendario
+        texto = str(data or "").strip()
+        try:   # o regex exige 2 digitos (strptime aceita "1/9/2026")
+            d = (datetime.datetime.strptime(texto, "%d/%m/%Y")
+                 if re.fullmatch(r"\d{2}/\d{2}/\d{4}", texto) else None)
+        except ValueError:
+            d = None
+        if d is None or d.day != 1:
+            raise ValueError(f"data invalida no registro {item!r} (esperado 01/MM/AAAA)")
         try:
             v = float(valor)
         except (TypeError, ValueError):
             raise ValueError(f"valor nao numerico em {data}: {valor!r}") from None
         if not math.isfinite(v):
             raise ValueError(f"valor nao finito em {data}: {valor!r}")
-        serie.append((int(m.group(2)), int(m.group(1)), v))
+        serie.append((d.year, d.month, v))
     return serie
 
 
@@ -901,6 +908,15 @@ def gerar_html(serie, meta, pasta_script, destino=None):
     return destino
 
 
+def serie_bem_formada(serie):
+    """Lista de pares [AAAAMM inteiro, indice numerico]. O conteudo em si e
+    conferido depois, na comparacao com a serie da planilha."""
+    return isinstance(serie, list) and all(
+        isinstance(p, list) and len(p) == 2
+        and type(p[0]) is int and type(p[1]) in (int, float)
+        for p in serie)
+
+
 def verificar(caminho_ods, pasta_script, destino=None):
     """Confere se o index.html corresponde a planilha e ao modelo atuais."""
     destino = destino or os.path.join(pasta_script, PAGINA)
@@ -929,6 +945,9 @@ def verificar(caminho_ods, pasta_script, destino=None):
             if isinstance(serie_html, json.JSONDecodeError):
                 erros.append(f"serie do {os.path.basename(destino)} ilegivel "
                              f"(JSON invalido: {serie_html})")
+            elif serie_html is not None and not serie_bem_formada(serie_html):
+                erros.append(f"serie do {os.path.basename(destino)} com formato inesperado "
+                             "(esperada uma lista de pares [AAAAMM, indice])")
             elif serie_html != serie_pagina(serie):
                 n = len([c for c, _ in serie_html or [] if c != MES_BASE])
                 erros.append(f"a serie do {os.path.basename(destino)} ({n} meses) "
@@ -957,7 +976,10 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
     content = conteudo["content.xml"].decode("utf-8")
     grafico_nome = next((n for n in arquivos if n.endswith("/content.xml")
                          and n.startswith("Object")), None)
-    grafico = conteudo[grafico_nome].decode("utf-8") if grafico_nome else None
+    if not grafico_nome:
+        falhar("Grafico (Object */content.xml) nao encontrado na planilha; "
+               "nada foi gravado.")
+    grafico = conteudo[grafico_nome].decode("utf-8")
 
     # ---- descobre a ultima linha preenchida (so dentro da Planilha1) ----------
     try:
