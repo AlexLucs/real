@@ -242,6 +242,29 @@ class TestCLI(Base):
         with open(self.ods, "rb") as a, open(os.path.join(self.dir, "copia.ods"), "rb") as b:
             self.assertEqual(a.read(), b.read())
         self.assertTrue(os.path.exists(os.path.join(self.dir, "copia.html")))
+        self.assertEqual([n for n in os.listdir(self.dir) if n.startswith(".tmp_")], [])
+
+    def test_copia_sem_meses_novos_e_atomica(self):
+        f = self.json("normal.json", self.reg)
+        self.assertEqual(self.cli("--fonte", f, "--sem-html")[0], 0)
+        copia = os.path.join(self.dir, "copia.ods")
+        with open(copia, "wb") as fh:
+            fh.write(b"versao antiga")
+        os.chmod(copia, 0o640)
+        pastas, original = [], A.tempfile.mkstemp
+        def espiao(*a, **k):
+            pastas.append(k.get("dir")); return original(*a, **k)
+        A.tempfile.mkstemp = espiao
+        try:
+            cod, out = self.em_processo(A.atualizar, self.ods, copia, f)
+        finally:
+            A.tempfile.mkstemp = original
+        self.assertEqual(cod, 0, out)
+        self.assertEqual(len(pastas), 1)
+        self.assertTrue(os.path.samefile(pastas[0], self.dir))
+        self.assertEqual(os.stat(copia).st_mode & 0o777, 0o640)
+        with open(self.ods, "rb") as a, open(copia, "rb") as b:
+            self.assertEqual(a.read(), b.read())
 
     def test_data_da_coleta_e_utc(self):
         f = self.json("normal.json", self.reg)
