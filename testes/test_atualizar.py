@@ -58,6 +58,9 @@ def formato_ibge(reg):
         r["data"][6:] + r["data"][3:5]: r["valor"] for r in reg}}]}]}]
 
 
+ORIG_VERIFICAR_ODS = A.verificar_ods
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="ipca_teste_")
@@ -179,6 +182,103 @@ class TestCLI(Base):
         self.assertEqual(cod, 1, out)
 
 
+    def test_verificar_com_serie_corrompida_nao_quebra(self):
+        self.assertEqual(self.cli("--so-html")[0], 0)
+        caminho = os.path.join(self.dir, "index.html")
+        with open(caminho, encoding="utf-8") as fh:
+            html = fh.read()
+        with open(caminho, "w", encoding="utf-8") as fh:
+            fh.write(html.replace("/*__SERIE__*/[[", "/*__SERIE__*/[[x", 1))
+        cod, out = self.cli("--verificar")
+        self.assertEqual(cod, 1, out)
+        self.assertIn("JSON invalido", out)
+        self.assertNotIn("Traceback", out)
+
+
+    def test_saida_separada_sem_meses_novos(self):
+        f = self.json("normal.json", self.reg)
+        self.assertEqual(self.cli("--fonte", f, "--sem-html")[0], 0)
+        cod, out = self.cli("--fonte", f, "-e", ODS, "-s", "copia.ods", "--html", "copia.html")
+        self.assertEqual(cod, 0, out)
+        self.assertIn("Nada a fazer", out)
+        self.assertNotIn("Traceback", out)
+        with open(self.ods, "rb") as a, open(os.path.join(self.dir, "copia.ods"), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "copia.html")))
+
+    def test_data_da_coleta_e_utc(self):
+        f = self.json("normal.json", self.reg)
+        A.hoje_utc = lambda: (2031, 1, 2)
+        cod, out = self.em_processo(A.atualizar, self.ods, self.ods, f)
+        self.assertEqual(cod, 0, out)
+        self.assertEqual(A.ler_meta(self.ods).get("coleta"), "2031-01-02")
+
+    def test_formulas_de_outra_aba_nao_interferem(self):
+        outra = ('<table:table table:name="Outra"><table:table-row><table:table-cell '
+                 'table:formula="of:=[.B9999]/100" office:value-type="float" office:value="1"/>'
+                 '</table:table-row></table:table>')
+        with zipfile.ZipFile(self.ods) as z:
+            itens = [(i, z.read(i.filename)) for i in z.infolist()]
+        with zipfile.ZipFile(self.ods, "w") as w:
+            for i, dados in itens:
+                if i.filename == "content.xml":
+                    dados = dados.replace(b"</office:spreadsheet>", outra.encode() + b"</office:spreadsheet>", 1)
+                w.writestr(i, dados)
+        cod, out = self.cli("--fonte", self.json("normal.json", self.reg), "--sem-html")
+        self.assertEqual(cod, 0, out)
+        self.assertEqual(len(A.ler_serie(self.ods)), len(self.serie) + 2)
+
+    def montar_com(self, troca):
+        caminho = os.path.join(self.dir, "modelo.html")
+        with open(os.path.join(RAIZ, "modelo.html"), encoding="utf-8") as fh:
+            html = fh.read()
+        with open(caminho, "w", encoding="utf-8") as fh:
+            fh.write(html.replace("/*__META__*/{};", troca, 1))
+        with contextlib.redirect_stdout(io.StringIO()):
+            return A.montar_html(self.serie, {"fonte": "x"}, self.dir)
+
+    def test_marcador_meta_obrigatorio_e_valido(self):
+        self.assertIsNotNone(self.montar_com("/*__META__*/{};"))
+        for troca in ("{};", "/*__META__*/{", "/*__META__*/{}; /*__META__*/{};"):
+            with self.subTest(troca=troca):
+                self.assertIsNone(self.montar_com(troca))
+
+
+    def test_gravacao_atomica_na_mesma_pasta_e_permissoes(self):
+        html = os.path.join(self.dir, "index.html")
+        open(html, "w").close()
+        os.chmod(self.ods, 0o640); os.chmod(html, 0o640)
+        pastas, original = [], A.tempfile.mkstemp
+        def espiao(*a, **k):
+            pastas.append(k.get("dir")); return original(*a, **k)
+        A.tempfile.mkstemp = espiao
+        try:
+            cod, out = self.em_processo(A.atualizar, self.ods, self.ods,
+                                        self.json("normal.json", self.reg))
+            self.assertEqual(cod, 0, out)
+            with contextlib.redirect_stdout(io.StringIO()):
+                A.gerar_html(A.ler_serie(self.ods), A.ler_meta(self.ods), self.dir, html)
+        finally:
+            A.tempfile.mkstemp = original
+        self.assertEqual(len(pastas), 2)
+        self.assertTrue(all(os.path.samefile(p, self.dir) for p in pastas), pastas)
+        for caminho in (self.ods, html):
+            self.assertEqual(os.stat(caminho).st_mode & 0o777, 0o640, caminho)
+        self.assertEqual([n for n in os.listdir(self.dir) if n.startswith(".tmp_")], [])
+
+    def test_falha_na_conferencia_nao_deixa_temporario(self):
+        A.verificar_ods = lambda *a, **k: ["falha simulada"]
+        try:
+            antes = self.bytes_ods()
+            cod, out = self.em_processo(A.atualizar, self.ods, self.ods,
+                                        self.json("normal.json", self.reg))
+        finally:
+            A.verificar_ods = ORIG_VERIFICAR_ODS
+        self.assertEqual(cod, 1, out)
+        self.assertEqual(self.bytes_ods(), antes)
+        self.assertEqual([n for n in os.listdir(self.dir) if n.startswith(".tmp_")], [])
+
+
 class TestOnline(Base):
     """BCB e IBGE simulados."""
     def rodar(self, bcb, ibge):
@@ -252,6 +352,33 @@ class TestConferenciaODS(Base):
         self.assertTrue(A.verificar_ods(self.ods, antes, 3, tuple(s[-1]), ultima + 1,
                                         "Object 1/content.xml"))
 
+    def regravar(self, nome, sem=(), trocar=None):
+        """Copia o .ods omitindo ou trocando entradas; devolve o caminho."""
+        destino = os.path.join(self.dir, nome + ".ods")
+        with zipfile.ZipFile(self.ods) as z, zipfile.ZipFile(destino, "w") as w:
+            for i in z.infolist():
+                if i.filename in sem:
+                    continue
+                dados = z.read(i.filename)
+                if trocar and i.filename == trocar[0]:
+                    dados = trocar[1]
+                w.writestr(i, dados)
+        return destino
+
+    def test_verificar_ods_exige_mimetype_componentes_e_xml_valido(self):
+        with zipfile.ZipFile(self.ods) as z:
+            antes = A.contagens({n: z.read(n) for n in z.namelist()}, "Object 1/content.xml")
+        s = A.ler_serie(self.ods)
+        args = (antes, 0, tuple(s[-1]), A.PRIMEIRA_LINHA + len(s) - 1, "Object 1/content.xml")
+        self.assertEqual(A.verificar_ods(self.ods, *args), [])
+        casos = {"mimetype": self.regravar("a", sem=("mimetype",)),
+                 "settings.xml": self.regravar("b", sem=("settings.xml",)),
+                 "mal-formado": self.regravar("c", trocar=("styles.xml", b"<a><b></a>"))}
+        for esperado, caminho in casos.items():
+            with self.subTest(esperado):
+                problemas = A.verificar_ods(caminho, *args)
+                self.assertTrue(any(esperado in p for p in problemas), problemas)
+
 
 class TestAuditoria(Base):
     def oficial(self, ajuste=None, sem=()):
@@ -305,6 +432,30 @@ class TestAuditoria(Base):
         self.assertEqual(cod, 3, out)
         self.assertIn("resposta inesperada", out)
 
+    def trocar(self, codigo, valor):
+        resp = self.oficial()
+        resp[0]["resultados"][0]["series"][0]["serie"][str(codigo)] = valor
+        return resp
+
+    def test_nan_infinito_e_texto_estranho_sao_incompletos(self):
+        ultimo = self.serie[-1][0]
+        for codigo, valor in ((200001, "NaN"), (200001, "Infinity"), (200001, "-inf"),
+                              (ultimo, "NaN"), (ultimo, "indisponivel"), (ultimo, None)):
+            with self.subTest(codigo=codigo, valor=valor):
+                cod, out = self.auditar(self.trocar(codigo, valor))
+                self.assertEqual(cod, 3, out)
+
+    def test_indice_nao_positivo_e_incompleto(self):
+        cod, out = self.auditar(self.trocar(200001, "0"))
+        self.assertEqual(cod, 3, out)
+        self.assertIn("nao positivo", out)
+
+    def test_marcadores_oficiais_no_ultimo_mes_aprovam(self):
+        for marca in ("...", "-"):
+            with self.subTest(marca=marca):
+                cod, out = self.auditar(self.trocar(self.serie[-1][0], marca))
+                self.assertEqual(cod, 0, out)
+
     def test_resposta_sem_nenhum_mes_e_incompleta(self):
         cod, out = self.auditar([{"resultados": [{"series": [{"serie": {}}]}]}])
         self.assertEqual(cod, 3, out)
@@ -331,6 +482,15 @@ class TestPagina(Base):
         self.assertIn('<span id="via">; fonte da última coleta não registrada</span>', html)
         self.assertNotIn('<span id="via">Banco Central', html)
         self.assertIn('"Poder de compra ganho"', html)
+
+    def test_tres_abas_com_cedula_encolhida_no_meio(self):
+        self.assertEqual(self.cli("--so-html")[0], 0)
+        with open(os.path.join(self.dir, "index.html"), encoding="utf-8") as fh:
+            html = fh.read()
+        abas = re.findall(r'role="tab" id="(\w+)" aria-controls="(\w+)" data-v="(\w+)"', html)
+        self.assertEqual([a[2] for a in abas], ["nota", "encolhida", "grafico"])
+        for _, painel, _ in abas:
+            self.assertIn(f'id="{painel}" role="tabpanel"', html)
 
 
 if __name__ == "__main__":
