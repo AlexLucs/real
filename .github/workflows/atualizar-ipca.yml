@@ -2,9 +2,10 @@ name: Atualizar IPCA
 
 on:
   schedule:
-    # 12:00 UTC (09:00 em Brasília) nos dias 9 a 14 de cada mês.
-    # O IBGE divulga o IPCA por volta do dia 10; a janela cobre atrasos.
-    - cron: '0 12 9-14 * *'
+    # 12:00 UTC (09:00 em Brasília) nos dias 7 a 14 de cada mês.
+    # O IBGE divulga o IPCA por volta do dia 10; a janela cobre adiantamentos
+    # e atrasos. Depois do commit do mês, as execuções seguintes param cedo.
+    - cron: '0 12 7-14 * *'
   workflow_dispatch:        # permite rodar na mão pela aba Actions
 
 permissions:
@@ -20,8 +21,34 @@ jobs:
     steps:
       - name: Clonar o repositório
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0          # histórico completo, para achar o commit do mês
+
+      # Nas execuções agendadas, se o bot já commitou "IPCA ..." neste mês
+      # (UTC), a série já foi atualizada: os passos seguintes são pulados.
+      # Disparo manual (workflow_dispatch) sempre roda tudo.
+      - name: Já atualizado neste mês?
+        id: checar
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "Disparo manual: roda sem checar."
+            echo "pular=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          INICIO=$(date -u +%Y-%m-01T00:00:00Z)
+          COMMIT=$(git log --since="$INICIO" \
+                     --author='github-actions\[bot\]' \
+                     --grep='^IPCA ' --format='%h %s' -1)
+          if [ -n "$COMMIT" ]; then
+            echo "Já atualizado neste mês ($COMMIT): nada a fazer."
+            echo "pular=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pular=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Preparar o Python
+        if: steps.checar.outputs.pular != 'true'
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -29,6 +56,7 @@ jobs:
       # Testes do script (sem rede, sobre cópias temporárias). Se falharem,
       # nada é atualizado nem commitado.
       - name: Testes
+        if: steps.checar.outputs.pular != 'true'
         shell: bash
         env:
           PYTHONDONTWRITEBYTECODE: '1'   # sem __pycache__ na pasta do repositório
@@ -38,6 +66,7 @@ jobs:
       # "shell: bash" explícito faz o Actions usar "bash -eo pipefail":
       # sem isso, uma falha do Python dentro do "| tee" passaria em silêncio.
       - name: Rodar o atualizador
+        if: steps.checar.outputs.pular != 'true'
         shell: bash
         run: |
           python atualizar_ipca.py | tee saida.txt
@@ -46,6 +75,7 @@ jobs:
       # Se falhar (ex.: o modelo perdeu o marcador e a página não foi gerada),
       # o job para aqui e nada é commitado.
       - name: Verificar planilha e página
+        if: steps.checar.outputs.pular != 'true'
         shell: bash
         run: |
           python atualizar_ipca.py --verificar
@@ -56,6 +86,7 @@ jobs:
       # anotação de erro no resumo) seguem, para um problema do IBGE não travar
       # a atualização.
       - name: Auditar contra o índice oficial do IBGE
+        if: steps.checar.outputs.pular != 'true'
         shell: bash
         run: |
           set +e
@@ -74,6 +105,7 @@ jobs:
       # Só os arquivos que o workflow produz entram no commit; qualquer outra
       # sobra do job (saida.txt, temporários, cache) fica de fora.
       - name: Commitar se algo mudou
+        if: steps.checar.outputs.pular != 'true'
         shell: bash
         env:
           PUBLICAR: 'Desvalorização_Real_Gráfico.ods index.html'
