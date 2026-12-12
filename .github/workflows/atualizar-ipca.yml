@@ -24,8 +24,10 @@ jobs:
         with:
           fetch-depth: 0          # histórico completo, para achar o commit do mês
 
-      # Nas execuções agendadas, se o bot já commitou "IPCA ..." neste mês
-      # (UTC), a série já foi atualizada: os passos seguintes são pulados.
+      # Nas execuções agendadas, se o bot já commitou "IPCA <mês anterior> <ano>"
+      # (o mês divulgado neste mês, em UTC), a série já foi atualizada: os passos
+      # seguintes são pulados. Checa pelo mês esperado, e não pela data do commit,
+      # porque um commit atrasado do mês anterior pode cair neste mês em UTC.
       # Disparo manual (workflow_dispatch) sempre roda tudo.
       - name: Já atualizado neste mês?
         id: checar
@@ -36,14 +38,18 @@ jobs:
             echo "pular=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          INICIO=$(date -u +%Y-%m-01T00:00:00Z)
-          COMMIT=$(git log --since="$INICIO" \
-                     --author='github-actions\[bot\]' \
-                     --grep='^IPCA ' --format='%h %s' -1)
+          # Mesma grafia de MESES_PT no atualizar_ipca.py (com "março").
+          MESES=(janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro)
+          REF=$(date -u -d "$(date -u +%Y-%m-15) -1 month" +'%Y %-m')
+          read -r ANO NUM <<< "$REF"
+          ESPERADO="IPCA ${MESES[$((NUM-1))]} ${ANO}"
+          COMMIT=$(git log --author='github-actions[bot]' \
+                     --fixed-strings --grep="$ESPERADO" --format='%h %s' -1)
           if [ -n "$COMMIT" ]; then
-            echo "Já atualizado neste mês ($COMMIT): nada a fazer."
+            echo "Mês esperado já gravado ($COMMIT): nada a fazer."
             echo "pular=true" >> "$GITHUB_OUTPUT"
           else
+            echo "Esperando \"$ESPERADO\": roda."
             echo "pular=false" >> "$GITHUB_OUTPUT"
           fi
 
