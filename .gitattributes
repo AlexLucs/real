@@ -1,0 +1,6 @@
+# Fim de linha sempre LF, também no Windows: o index.html é gerado em LF, e CRLF
+# faria o Git ver todas as linhas trocadas.
+*.html text eol=lf
+*.py   text eol=lf
+*.yml  text eol=lf
+*.ods  binary

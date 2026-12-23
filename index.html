@@ -57,7 +57,7 @@ h1{font-size:clamp(30px,1.7vw,46px);font-weight:800;letter-spacing:-.02em;margin
 .sub{color:var(--muted);margin:4px 0 0;font-size:clamp(14px,.8vw,18px)}
 .tabs{display:flex;gap:4px;margin-left:auto;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:4px}
 .tabs button{border:0;background:transparent;font-size:clamp(16px,.9vw,20px);padding:12px 24px}
-.tabs button[aria-selected="true"]{background:var(--alert);color:#fff}
+.tabs button[aria-selected="true"]{background:var(--ink);color:var(--bg)}
 
 .bar{display:flex;flex-wrap:wrap;align-items:end;gap:10px 18px}
 .field{display:flex;flex-direction:column;gap:4px}
@@ -96,14 +96,12 @@ button:hover{color:var(--ink);border-color:var(--muted)}
 .view svg{display:block}
 .verdict{margin:0;font-size:clamp(17px,1vw,22px)}
 .verdict b{color:var(--alert)}
-.cut .keep{transition:width .7s cubic-bezier(.3,.9,.3,1)}
 .cut text,.enc text{font-family:var(--mono);font-weight:600}
 .tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font:600 13px/1.4 var(--mono);
   padding:7px 10px;border-radius:8px;white-space:nowrap;transform:translate(-50%,-125%);opacity:0;transition:opacity .12s}
 
 footer{display:flex;justify-content:space-between;align-items:baseline;gap:24px;color:var(--muted);font-size:clamp(12px,.68vw,15px);line-height:1.5}
 .versao{font:600 clamp(11px,.62vw,14px) var(--mono);letter-spacing:.04em;white-space:nowrap}
-@media (prefers-reduced-motion:reduce){.cut .keep{transition:none}}
 </style>
 </head>
 <body>
@@ -158,7 +156,7 @@ footer{display:flex;justify-content:space-between;align-items:baseline;gap:24px;
     <span>Fonte: IPCA/IBGE<span id="via">; fonte da última coleta não registrada</span><span id="coleta"></span>. Último mês disponível: <span id="ult"></span>.
       Do início do mês inicial ao fim do final, como na calculadora do IBGE; base: índice de junho/1994 = 857,29.</span>
     <!-- Versão da página (SemVer): mudar à mão ao alterar o modelo.html -->
-    <span class="versao" title="Versão da página">v2.0.5</span>
+    <span class="versao" title="Versão da página">v2.0.6</span>
   </footer>
 </div>
 
@@ -239,31 +237,32 @@ function caber(box,mx,my){
 }
 
 /* ---- cédula cortada: a parte que sobrou em cores, a perdida desbotada (cinza claro).
-   Comparação linear (largura), mais fácil de ler que área ---- */
+   Comparação linear (largura), mais fácil de ler que área. Com deflação (p>1) nada foi
+   perdido: a cédula fica inteira, sem linha de corte, e a etiqueta mostra o ganho ---- */
 function cortada(p){
   const PW=caber($("vNota"),0,34), PH=PW*NOTA_PROP, esc=PW/573;   // escala dos textos: 1 = nota de 573 px
-  const k=Math.max(p,.004)*PW, perdido=(1-p)*100, fs=Math.round(46*esc), fl=Math.min(18,Math.max(14,Math.round(18*esc)));
+  const ganho=p>1, k=Math.min(1,Math.max(p,.004))*PW, perdido=(1-p)*100, fs=Math.round(46*esc), fl=Math.min(18,Math.max(14,Math.round(18*esc)));
   const img=`<image href="nota.jpg" x="0" y="0" width="${PW}" height="${PH}" preserveAspectRatio="none"/>`;
   const rotPerda=p<.7
     ?`<text x="${(k+PW)/2}" y="${PH/2+fs*.35}" text-anchor="middle" style="fill:var(--alert);font-size:${fs}px">−${fmt(perdido)}%</text>`
     :(()=>{ // corte perto da borda direita: rótulo numa etiqueta sobre a parte que sobrou
-        const txt=`−${fmt(perdido)}%`, lw=txt.length*fs*.62+fs*.8, lh=fs*1.4, lx=k-20-lw, ly=PH/2-lh/2;
+        const txt=(ganho?"+":"−")+fmt(Math.abs(perdido))+"%", lw=txt.length*fs*.62+fs*.8, lh=fs*1.4, lx=k-20-lw, ly=PH/2-lh/2;
         return `<rect x="${lx}" y="${ly}" width="${lw}" height="${lh}" rx="${lh/2}" style="fill:var(--surface)" opacity=".94"/>
           <text x="${lx+lw/2}" y="${PH/2+fs*.35}" text-anchor="middle" style="fill:var(--alert);font-size:${fs}px">${txt}</text>`;})();
   return `<svg width="${PW}" height="${PH+34}" viewBox="0 -4 ${PW} ${PH+34}" overflow="visible" role="img" aria-label="Da cédula de R$ 100 sobra ${fmt(p*100)}% do poder de compra">
     <defs>
       <clipPath id="cpNota"><rect width="${PW}" height="${PH}" rx="${14*esc}"/></clipPath>
-      <clipPath id="cpKeep"><rect class="keep" x="0" y="0" width="${k.toFixed(1)}" height="${PH}"/></clipPath>
+      <clipPath id="cpKeep"><rect x="0" y="0" width="${k.toFixed(1)}" height="${PH}"/></clipPath>
     </defs>
     <g clip-path="url(#cpNota)">
       <g opacity=".22" filter="url(#cinza)">${img}</g>
       <g clip-path="url(#cpKeep)">${img}</g>
     </g>
     <rect x="1" y="1" width="${PW-2}" height="${PH-2}" rx="${14*esc}" fill="none" style="stroke:var(--muted)" stroke-dasharray="8 7" opacity=".6"/>
-    <line x1="${k}" y1="-4" x2="${k}" y2="${PH+4}" style="stroke:var(--alert)" stroke-width="4"/>
+    ${ganho?"":`<line x1="${k}" y1="-4" x2="${k}" y2="${PH+4}" style="stroke:var(--alert)" stroke-width="4"/>`}
     ${rotPerda}
     <text x="0" y="${PH+26}" style="fill:var(--muted);font-size:${fl}px">◀ o que ainda compra</text>
-    <text x="${PW}" y="${PH+26}" text-anchor="end" style="fill:var(--alert);font-size:${fl}px">o que a inflação levou ▶</text>
+    ${ganho?"":`<text x="${PW}" y="${PH+26}" text-anchor="end" style="fill:var(--alert);font-size:${fl}px">o que a inflação levou ▶</text>`}
   </svg>`;
 }
 
@@ -429,6 +428,11 @@ $("fim").addEventListener("change",render);
 $("vGraf").addEventListener("mousemove",hover);
 $("vGraf").addEventListener("mouseleave",semHover);
 addEventListener("resize",desenhar);
+// Hash trocado com a página aberta (link ou endereço editado): vai para a aba, se ela existir
+addEventListener("hashchange",()=>{
+  const v=location.hash.slice(1);
+  if(v!==vista && ABAS.some(t=>t.dataset.v===v)){ vista=v; mostrarVista(); }
+});
 // Abertura: primeiro mostra a aba certa (sem desenhar), depois render() desenha uma vez só
 mostrarVista(false);
 render();

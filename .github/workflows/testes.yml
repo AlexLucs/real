@@ -1,0 +1,32 @@
+name: Testes
+
+# Roda a cada push na main e em cada pull request, sem rede e sem gravar nada.
+# Avisa cedo de um script quebrado ou de um index.html que não foi regerado
+# depois de uma mudança no modelo.html. Não impede a publicação: o GitHub Pages
+# publica direto da main.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Clonar o repositório
+        uses: actions/checkout@v5
+
+      - name: Preparar o Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Testes
+        run: python -m unittest discover -s testes -v
+
+      - name: Verificar planilha e página
+        run: python atualizar_ipca.py --verificar
