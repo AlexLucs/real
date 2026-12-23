@@ -21,4 +21,5 @@ Antes de abrir um pull request, rode os testes e o `--verificar`.
 - Não altere a planilha à mão nem por outra biblioteca: só pelo `atualizar_ipca.py`, que preserva fórmulas e gráfico.
 - Use só a biblioteca padrão do Python.
 - Na página, use caminhos relativos e não cite GitHub nem `github.io`, nem em comentários.
+- Arquivo novo usado pela página (fora de `fonts/`) precisa entrar na lista `ARQUIVOS` do Worker, senão dá 404 em `scire.win/real/`. O `.cloudflare/real-proxy.js` é só uma cópia: quem publica o Worker na Cloudflare é o dono do projeto.
 - O alvo da página são telas de 1920 px ou maiores; não há layout para celular.
