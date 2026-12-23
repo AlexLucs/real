@@ -1,43 +1,85 @@
-# Desvalorização do Real
+<div align="center">
 
-Quanto R$ 100 perderam de poder de compra desde o Plano Real (1º de julho de 1994), medido pelo IPCA.
+# Quanto vale o Real
 
-**Página:** https://scire.win/real/
+**O que R$ 100 ainda compram desde o Plano Real, medido pelo IPCA.**
 
-Escolha um período e veja a perda de três jeitos: na cédula cortada, na cédula encolhida e no gráfico ao longo do tempo. A página foi feita para telas de 1920 px ou maiores.
+[![Testes](https://github.com/AlexLucs/real/actions/workflows/testes.yml/badge.svg)](https://github.com/AlexLucs/real/actions/workflows/testes.yml)
+[![Atualizar IPCA](https://github.com/AlexLucs/real/actions/workflows/atualizar-ipca.yml/badge.svg)](https://github.com/AlexLucs/real/actions/workflows/atualizar-ipca.yml)
 
-## Como funciona
+### [Abrir a página: scire.win/real](https://scire.win/real/)
 
-- **Planilha** (`Desvalorização_Real_Gráfico.ods`): guarda o número-índice do IPCA mês a mês e um gráfico.
-- **Script** (`atualizar_ipca.py`): busca os meses novos no Banco Central, confere com o IBGE, atualiza a planilha e gera a página.
-- **Página** (`index.html`): é gerada a partir do `modelo.html`. Para mudar o visual, edite o modelo, nunca o `index.html`.
-- **Automação** (GitHub Actions): atualiza tudo uma vez por mês, depois que o IBGE divulga o IPCA, e roda os testes a cada push.
+<a href="https://scire.win/real/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/imagens/cedula-cortada-escuro.webp">
+    <img src=".github/imagens/cedula-cortada-claro.webp" alt="Página com uma cédula de R$ 100 cortada: só uma faixa à esquerda continua colorida, a parte que ainda compra; o resto está desbotado, com a perda em destaque">
+  </picture>
+</a>
+
+</div>
+
+## A mesma perda, de três jeitos
+
+Escolha um período, de julho de 1994 ao último mês divulgado, e a página mostra quanto do valor sobrou.
+
+- **Cédula cortada:** a largura da parte colorida é o que os R$ 100 ainda compram.
+- **Cédula encolhida:** a cédula inteira ao lado da mesma cédula, com a área reduzida ao que ela ainda vale.
+- **Gráfico no tempo:** a perda mês a mês, com a cédula como fundo.
+
+<table>
+  <tr>
+    <th>Cédula encolhida</th>
+    <th>Gráfico no tempo</th>
+  </tr>
+  <tr>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset=".github/imagens/cedula-encolhida-escuro.webp">
+        <img src=".github/imagens/cedula-encolhida-claro.webp" alt="Duas cédulas de R$ 100 lado a lado: a de julho de 1994 em tamanho inteiro e a atual, bem menor">
+      </picture>
+    </td>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset=".github/imagens/grafico-no-tempo-escuro.webp">
+        <img src=".github/imagens/grafico-no-tempo-claro.webp" alt="Curva do poder de compra caindo desde 1994 sobre a cédula de R$ 100, colorida abaixo da curva e desbotada acima">
+      </picture>
+    </td>
+  </tr>
+</table>
+
+A página tem tema claro e escuro e foi feita para telas de 1920 px ou maiores.
+
+## Como os dados chegam à página
+
+```mermaid
+flowchart LR
+  bcb["Banco Central<br>variação mensal"] --> script["atualizar_ipca.py"]
+  ibge["IBGE<br>conferência e reserva"] --> script
+  script --> ods["Planilha .ods<br>série e gráfico"]
+  ods --> html["index.html"]
+  modelo["modelo.html<br>visual"] --> html
+```
+
+Todo mês, depois que o IBGE divulga o IPCA, o GitHub Actions roda o script, compara a série inteira com o índice oficial e só então publica. Se os números divergem, nada vai ao ar.
 
 O período segue a convenção da calculadora do IBGE: do início do mês inicial ao fim do mês final.
 
-## Comandos
+## Usar no seu computador
 
 Precisa só do Python 3, sem instalar mais nada.
 
-```
-python atualizar_ipca.py                   # atualiza a planilha e a página
-python atualizar_ipca.py --simular         # mostra os meses que entrariam, sem gravar
-python atualizar_ipca.py --so-html         # gera a página de novo, sem mexer na planilha
-python atualizar_ipca.py --verificar       # confere se a página corresponde à planilha
-python atualizar_ipca.py --auditar         # compara a série com o índice oficial do IBGE
-python -m unittest discover -s testes -v   # testes, sem rede
-```
+| Comando | O que faz |
+|---|---|
+| `python atualizar_ipca.py` | Atualiza a planilha e a página |
+| `python atualizar_ipca.py --simular` | Mostra os meses que entrariam, sem gravar |
+| `python atualizar_ipca.py --so-html` | Gera a página de novo, sem mexer na planilha |
+| `python atualizar_ipca.py --verificar` | Confere se a página corresponde à planilha |
+| `python atualizar_ipca.py --auditar` | Compara a série com o índice oficial do IBGE |
+| `python -m unittest discover -s testes -v` | Roda os testes, sem usar a rede |
 
-## Fontes
+Para mudar o visual, edite o `modelo.html` e rode `--so-html`. O `index.html` é gerado, então o que for editado nele se perde.
 
-- **Dados:** IPCA/IBGE, pela série 433 do Banco Central (SGS) e pela tabela 1737 do IBGE (SIDRA).
-- **Letras:** Archivo, IBM Plex Mono, Fraunces e JetBrains Mono, sob a licença em `fonts/OFL.txt`.
+## Fontes e licenças
 
-## Capturas de tela
-
-<img width="1920" height="1080" alt="Captura de tela 1 da página Quanto vale o Real" src="https://github.com/user-attachments/assets/6c95681e-2ae0-4182-bcf1-e1aa4d8cf9ca" />
-<img width="1920" height="1080" alt="Captura de tela 2 da página Quanto vale o Real" src="https://github.com/user-attachments/assets/48c204ff-108d-46f2-b242-66332bbdaf62" />
-<img width="1920" height="1080" alt="Captura de tela 3 da página Quanto vale o Real" src="https://github.com/user-attachments/assets/14fd7349-4a69-4aae-b6a9-780bfde60e4b" />
-<img width="1920" height="1080" alt="Captura de tela 4 da página Quanto vale o Real" src="https://github.com/user-attachments/assets/4ecb72fc-4c37-4da6-b053-bc5edd0059b1" />
-<img width="1920" height="1080" alt="Captura de tela 5 da página Quanto vale o Real" src="https://github.com/user-attachments/assets/6fcdf3bd-cace-4ebc-994b-51045288234a" />
-<img width="1920" height="1080" alt="Captura de tela 6 da página Quanto vale o Real" src="https://github.com/user-attachments/assets/781aadc1-06e0-4fa8-b05f-5d8a63c10f4d" />
+- **Dados:** IPCA, do IBGE, obtido pela [série 433 do Banco Central](https://api.bcb.gov.br/dados/serie/bcdata.sgs.433/dados/ultimos/12?formato=json) e pela [tabela 1737 do SIDRA](https://sidra.ibge.gov.br/tabela/1737).
+- **Tipografia:** Archivo, IBM Plex Mono, Fraunces e JetBrains Mono, sob a [SIL Open Font License](fonts/OFL.txt).
