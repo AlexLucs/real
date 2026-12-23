@@ -37,11 +37,16 @@ valor ja existente na planilha:
     indice_novo = arredonda(indice_anterior * (1 + variacao/100), 2)
 
 O arredondamento a cada mes e proposital: a planilha guarda o indice com 2
-casas, como o SIDRA, e cada mes novo parte do valor gravado. O erro dominante
-nao e esse (no maximo 0,005 em ~7.700, ou 1e-6 relativo), e sim a propria
-variacao publicada com 2 casas (+-0,005 p.p., ou 5e-5 relativo por mes), que
-nenhuma precisao interna recupera. Diferencas de +-0,01 em relacao ao indice
-oficial do SIDRA sao esperadas e aceitas.
+casas, como o SIDRA, e cada mes novo parte do valor gravado. Partindo do indice
+oficial do mes anterior, essa conta reproduz o oficial em 384 dos 389 meses de
+jul/1994 a nov/2026; nos outros 5 (o ultimo e set/2010) a diferenca e de 0,01.
+Sem arredondar a cada mes, o desvio chegaria a 0,14.
+
+Um desvio de 0,01 e aceito, mas passa para os meses seguintes, porque cada um
+parte do valor gravado. Dois no mesmo sentido somam 0,02, e a auditoria bloqueia
+a publicacao ate a planilha ser corrigida: o indice (coluna B) do mes em que o
+desvio comecou e os dos seguintes passam a ser os oficiais. Essa correcao e
+decisao humana; o script nunca a faz.
 
 Checagens
 ---------
@@ -103,7 +108,9 @@ O script e idempotente: rodar duas vezes seguidas nao duplica nada.
 """
 
 import argparse
+import contextlib
 import datetime
+import http.client
 import json
 import math
 import os
@@ -112,10 +119,10 @@ import shutil
 import sys
 import tempfile
 import time
-import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from xml.sax.saxutils import escape
 
 URL_BCB = "https://api.bcb.gov.br/dados/serie/bcdata.sgs.433/dados"
@@ -187,6 +194,11 @@ def rotulo(ano, mes):
     return f"{MESES_PT[mes - 1]} {ano}"
 
 
+def rotulo_cod(cod):
+    """202609 -> 'setembro 2026'."""
+    return rotulo(cod // 100, cod % 100)
+
+
 def rotulo_titulo(ano, mes):
     r = MESES_PT[mes - 1]
     return f"{r[0].upper()}{r[1:]} {ano}"
@@ -245,8 +257,10 @@ def baixar_json(url, tentativas=2, espera=10):
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
-            # urllib trata 304 (e qualquer nao-2xx) como HTTPError, sem corpo
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as e:
+            # OSError inclui URLError, tempo esgotado e conexao fechada pelo servidor;
+            # HTTPException, o corpo cortado no meio. O urllib trata 304 (e qualquer
+            # nao-2xx) como HTTPError, que e um URLError.
             ultimo_erro = e
             print(f"  tentativa {n}/{tentativas} falhou: {e}")
             if n < tentativas:
@@ -305,7 +319,7 @@ def checar_serie(serie):
     """Levanta ValueError se a serie baixada tiver valor implausivel, mes
     repetido ou lacuna. Recebe a serie ja ordenada."""
     for a, me, v in serie:
-        if v != v or abs(v) > LIMITE_VARIACAO:      # v != v pega NaN
+        if abs(v) > LIMITE_VARIACAO:
             raise ValueError(f"variacao implausivel em {rotulo(a, me)}: {v}%")
     meses = [(a, me) for a, me, _ in serie]
     if len(set(meses)) != len(meses):
@@ -474,13 +488,13 @@ def checar_indices(serie):
     anterior = (MES_BASE, BASE)
     for cod, v in serie:
         if not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0):
-            erros.append(f"indice invalido em {rotulo(cod // 100, cod % 100)}: {v!r}")
+            erros.append(f"indice invalido em {rotulo_cod(cod)}: {v!r}")
             anterior = None
             continue
         if anterior:
             var = (v / anterior[1] - 1) * 100
             if abs(var) > LIMITE_VARIACAO:
-                erros.append(f"variacao implausivel em {rotulo(cod // 100, cod % 100)}: "
+                erros.append(f"variacao implausivel em {rotulo_cod(cod)}: "
                              f"{var:+.2f}%")
         anterior = (cod, v)
     return erros
@@ -524,7 +538,7 @@ def auditar(caminho_ods):
     invalidos = sorted(c for c, v in oficial.items() if v <= 0)
     if invalidos:
         incompleta("Auditoria nao realizada: numero-indice nao positivo em "
-                   + ", ".join(rotulo(c // 100, c % 100) for c in invalidos[:6]) + ".")
+                   + ", ".join(rotulo_cod(c) for c in invalidos[:6]) + ".")
     faltam = [c for c, _ in alvo if c not in oficial]
     comparados = [(c, v, oficial[c]) for c, v in alvo if c in oficial]
     if not comparados:
@@ -532,19 +546,19 @@ def auditar(caminho_ods):
     pior = max(comparados, key=lambda t: abs(t[1] - t[2]))
     divergentes = [t for t in comparados if abs(t[1] - t[2]) > TOLERANCIA_AUDITORIA]
     print(f"Comparados {len(comparados)} indices; maior diferenca "
-          f"{abs(pior[1] - pior[2]):.2f} em {rotulo(pior[0] // 100, pior[0] % 100)}.")
+          f"{abs(pior[1] - pior[2]):.2f} em {rotulo_cod(pior[0])}.")
     antigos = [c for c in faltam if c != fim]       # o ultimo mes pode so nao ter saido ainda
     if fim in faltam:
-        aviso(f"{nome} ainda sem {rotulo(fim // 100, fim % 100)}; esse mes nao foi auditado.")
+        aviso(f"{nome} ainda sem {rotulo_cod(fim)}; esse mes nao foi auditado.")
     if divergentes:
         for c, v, o in divergentes[:12]:
-            print(f"  {rotulo(c // 100, c % 100):>18}  planilha {v:.2f}  oficial {o:.2f}  "
+            print(f"  {rotulo_cod(c):>18}  planilha {v:.2f}  oficial {o:.2f}  "
                   f"diferenca {v - o:+.2f}")
         falhar(f"Auditoria: {len(divergentes)} indice(s) diferem do oficial em mais de "
                f"{TOLERANCIA_AUDITORIA}. Nada foi alterado; corrija a planilha a mao se for o caso.")
     if antigos:
         incompleta(f"Auditoria incompleta: {nome} sem "
-                   + ", ".join(rotulo(c // 100, c % 100) for c in antigos[:6])
+                   + ", ".join(rotulo_cod(c) for c in antigos[:6])
                    + (" ..." if len(antigos) > 6 else "") + "; a serie nao foi auditada por inteiro.")
     print(f"Auditoria ok: todos dentro de +-{TOLERANCIA_AUDITORIA} do numero-indice oficial.")
 
@@ -689,23 +703,23 @@ def gravar_meta(meta_xml, props):
 
 def contagens(conteudo, grafico_nome):
     """Numeros que o script precisa manter coerentes; usados antes e depois da
-    gravacao para conferir o arquivo novo."""
+    gravacao para conferir o arquivo novo. O grafico e obrigatorio."""
     raiz = ET.fromstring(conteudo["content.xml"])      # tambem testa se e XML valido
     folha = folha_planilha1(raiz)
     total = sum(int(r.get(q("table:number-rows-repeated"), "1"))
                 for r in folha.iter(q("table:table-row")))
-    r = {"serie": serie_do_content(conteudo["content.xml"]), "linhas_folha": total,
-         "cache": None, "pontos": None}
     if "meta.xml" in conteudo:
         ET.fromstring(conteudo["meta.xml"])
-    if grafico_nome:
-        g = ET.fromstring(conteudo[grafico_nome])
-        linhas = g.find(".//" + q("table:table-rows"))
-        r["cache"] = len(linhas.findall(q("table:table-row"))) if linhas is not None else None
-        r["pontos"] = [sum(int(p.get(q("chart:repeated"), "1"))
-                           for p in s.findall(q("chart:data-point")))
-                       for s in g.iter(q("chart:series"))]
-    return r
+    g = ET.fromstring(conteudo[grafico_nome])
+    linhas = g.find(".//" + q("table:table-rows"))
+    return {
+        "serie": serie_do_content(conteudo["content.xml"]),
+        "linhas_folha": total,
+        "cache": len(linhas.findall(q("table:table-row"))) if linhas is not None else None,
+        "pontos": [sum(int(p.get(q("chart:repeated"), "1"))
+                       for p in s.findall(q("chart:data-point")))
+                   for s in g.iter(q("chart:series"))],
+    }
 
 
 def perto(a, b):
@@ -803,15 +817,13 @@ def verificar_ods(caminho, antes, n, ultimo, ultima_linha_nova, grafico_nome):
 
     problemas += conferir_conteudo(conteudo["content.xml"], n, ultima_linha_nova)
 
-    textos = [conteudo["content.xml"].decode("utf-8")]
-    if grafico_nome:
-        textos.append(conteudo[grafico_nome].decode("utf-8"))
-        if antes["cache"] is not None and depois["cache"] != antes["cache"] + n:
-            problemas.append(f"cache do grafico com {depois['cache']} linhas; "
-                             f"esperado {antes['cache'] + n}")
-        esperado = [p + n for p in antes["pontos"]]
-        if depois["pontos"] != esperado:
-            problemas.append(f"pontos do grafico {depois['pontos']}; esperado {esperado}")
+    textos = [conteudo[nome].decode("utf-8") for nome in ("content.xml", grafico_nome)]
+    if antes["cache"] is not None and depois["cache"] != antes["cache"] + n:
+        problemas.append(f"cache do grafico com {depois['cache']} linhas; "
+                         f"esperado {antes['cache'] + n}")
+    esperado = [p + n for p in antes["pontos"]]
+    if depois["pontos"] != esperado:
+        problemas.append(f"pontos do grafico {depois['pontos']}; esperado {esperado}")
     for col in ("A", "D"):
         alvo = f"Planilha1.{col}{PRIMEIRA_LINHA}:Planilha1.{col}{ultima_linha_nova}"
         if not all(alvo in t for t in textos):
@@ -887,24 +899,34 @@ def substituir(tmp, destino):
     os.replace(tmp, destino)
 
 
+@contextlib.contextmanager
+def gravacao_atomica(destino, sufixo):
+    """Entrega um temporario para escrever e, se o bloco terminar sem erro, troca
+    o destino por ele. Em qualquer falha o temporario e apagado e o destino fica
+    como estava."""
+    fd, tmp = temporario_ao_lado(destino, sufixo)
+    os.close(fd)
+    try:
+        yield tmp
+        substituir(tmp, destino)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def gerar_html(serie, meta, pasta_script, destino=None):
     """Injeta a serie no modelo.html e grava a pagina final."""
     html = montar_html(serie, meta, pasta_script)
     if html is None:
         return None
     destino = destino or os.path.join(pasta_script, PAGINA)
-    fd, tmp = temporario_ao_lado(destino, ".html")
-    try:
+    with gravacao_atomica(destino, ".html") as tmp:
         # newline="\n": o mesmo arquivo no Windows e no Actions (senao o fim de
         # linha muda e o Git ve todas as linhas trocadas sem dado novo)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(html)
-        substituir(tmp, destino)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
     print(f"Pagina gerada: {destino} ({len(serie)} meses, "
-          f"ate {rotulo(serie[-1][0] // 100, serie[-1][0] % 100)})")
+          f"ate {rotulo_cod(serie[-1][0])})")
     return destino
 
 
@@ -961,7 +983,7 @@ def verificar(caminho_ods, pasta_script, destino=None):
         falhar("Verificacao falhou: rode o script sem --sem-html/--so-html "
                  "para sincronizar.")
     print(f"Verificacao ok: planilha e {os.path.basename(destino)} com {len(serie)} "
-          f"meses, ate {rotulo(serie[-1][0] // 100, serie[-1][0] % 100)}.")
+          f"meses, ate {rotulo_cod(serie[-1][0])}.")
 
 
 # --------------------------------------------------------------------------
@@ -1042,7 +1064,7 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
         comparar_janela(serie, nome_fonte, conferencia, nome_conf, (ultimo_ano, ultimo_mes))
 
     for cod, na_planilha, baixada in checar_revisoes(serie, serie_planilha):
-        aviso(f"{rotulo(cod // 100, cod % 100)} na planilha = {na_planilha:+.2f}%, "
+        aviso(f"{rotulo_cod(cod)} na planilha = {na_planilha:+.2f}%, "
               f"em {nome_fonte} = {baixada:+.2f}% (possivel revisao; a planilha nao foi alterada).")
 
     faltando = [(a, me, v) for (a, me, v) in serie
@@ -1051,14 +1073,8 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
         print("Nada a fazer: a planilha ja esta no mes mais recente publicado.")
         if not simular and os.path.abspath(caminho_saida) != os.path.abspath(caminho_entrada):
             # a saida pedida fica igual a entrada, gravada como as demais: temporario + troca
-            fd, tmp = temporario_ao_lado(caminho_saida, ".ods")
-            os.close(fd)
-            try:
+            with gravacao_atomica(caminho_saida, ".ods") as tmp:
                 shutil.copyfile(caminho_entrada, tmp)
-                substituir(tmp, caminho_saida)
-            finally:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
             print(f"Copiada sem alteracoes para {caminho_saida}")
         return False
     if faltando[0][:2] != mes_seguinte(ultimo_ano, ultimo_mes):
@@ -1154,19 +1170,18 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
     conteudo["content.xml"] = content.encode("utf-8")
 
     # ---- grafico: intervalos, cache local e contagem de pontos ------------
-    if grafico:
-        grafico = trocar_intervalos(grafico)
-        grafico = grafico.replace(
-            "</table:table-rows>", "".join(novas_grafico) + "</table:table-rows>")
-        pontos = re.findall(r'<chart:data-point chart:repeated="(\d+)"/>', grafico)
-        if pontos:
-            ultimo = pontos[-1]
-            alvo = '<chart:data-point chart:repeated="%s"/>' % ultimo
-            i = grafico.rindex(alvo)
-            grafico = (grafico[:i]
-                       + '<chart:data-point chart:repeated="%d"/>' % (int(ultimo) + n)
-                       + grafico[i + len(alvo):])
-        conteudo[grafico_nome] = grafico.encode("utf-8")
+    grafico = trocar_intervalos(grafico)
+    grafico = grafico.replace(
+        "</table:table-rows>", "".join(novas_grafico) + "</table:table-rows>")
+    pontos = re.findall(r'<chart:data-point chart:repeated="(\d+)"/>', grafico)
+    if pontos:
+        ultimo = pontos[-1]
+        alvo = '<chart:data-point chart:repeated="%s"/>' % ultimo
+        i = grafico.rindex(alvo)
+        grafico = (grafico[:i]
+                   + '<chart:data-point chart:repeated="%d"/>' % (int(ultimo) + n)
+                   + grafico[i + len(alvo):])
+    conteudo[grafico_nome] = grafico.encode("utf-8")
 
     # ---- proveniencia: data e fonte da coleta nas propriedades -------------
     if "meta.xml" in conteudo:
@@ -1177,9 +1192,7 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
         }).encode("utf-8")
 
     # ---- grava num temporario, confere e so entao substitui ---------------
-    fd, tmp = temporario_ao_lado(caminho_saida, ".ods")
-    os.close(fd)
-    try:
+    with gravacao_atomica(caminho_saida, ".ods") as tmp:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
             # "mimetype" precisa ser o primeiro item e sem compressao
             if "mimetype" in conteudo:
@@ -1197,10 +1210,6 @@ def atualizar(caminho_entrada, caminho_saida, fonte=None, simular=False,
                 print(f"ERRO: {p}"); anotacao("error", p)
             falhar("O arquivo novo nao passou na conferencia; "
                      f"{caminho_saida} nao foi alterado.")
-        substituir(tmp, caminho_saida)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
 
     print(f"Planilha atualizada ate {rotulo(ultimo_ano_n, ultimo_mes_n)}: "
           f"indice {idx:.2f} | R$ 100 de julho/1994 valem "
@@ -1217,20 +1226,21 @@ def main():
                    help="padrao: grava por cima do arquivo de entrada")
     p.add_argument("--fonte", default=None,
                    help="URL no formato do SGS ou JSON local (desliga a reserva do IBGE)")
-    p.add_argument("--simular", action="store_true",
-                   help="mostra o que seria acrescentado, sem gravar")
-    p.add_argument("--so-html", action="store_true",
-                   help="nao mexe na planilha; so regera a pagina HTML")
+    modo = p.add_mutually_exclusive_group()     # um modo por vez
+    modo.add_argument("--simular", action="store_true",
+                      help="mostra o que seria acrescentado, sem gravar")
+    modo.add_argument("--so-html", action="store_true",
+                      help="nao mexe na planilha; so regera a pagina HTML")
     p.add_argument("--sem-html", action="store_true",
                    help="nao gera a pagina HTML")
     p.add_argument("--conferir-com", default=None, metavar="JSON",
                    help="JSON local (formato do SGS) usado na conferencia cruzada; para testes")
-    p.add_argument("--auditar", action="store_true",
-                   help="compara toda a serie com o numero-indice oficial do IBGE; sai com 0 (ok), "
-                        "1 (divergencia: bloqueia a publicacao), 2 (IBGE fora do ar) "
-                        "ou 3 (resposta incompleta)")
-    p.add_argument("--verificar", action="store_true",
-                   help="so confere se o index.html corresponde a planilha (sai com 1 se nao)")
+    modo.add_argument("--auditar", action="store_true",
+                      help="compara toda a serie com o numero-indice oficial do IBGE; sai com 0 (ok), "
+                           "1 (divergencia: bloqueia a publicacao), 2 (IBGE fora do ar) "
+                           "ou 3 (resposta incompleta)")
+    modo.add_argument("--verificar", action="store_true",
+                      help="so confere se o index.html corresponde a planilha (sai com 1 se nao)")
     p.add_argument("--html", default=None,
                    help=f"caminho da pagina gerada (padrao: {PAGINA})")
     a = p.parse_args()
@@ -1260,4 +1270,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (zipfile.BadZipFile, zlib.error, ET.ParseError, KeyError, ValueError, OSError) as e:
+        falhar(f"Erro ao ler ou gravar arquivos ({type(e).__name__}: {e}).")

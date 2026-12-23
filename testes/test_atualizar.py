@@ -10,6 +10,7 @@ planilha (ultimos 24 meses) mais dois meses ficticios, entao continuam validos
 conforme a serie cresce. A rede e simulada trocando baixar_json/hoje_utc.
 """
 import contextlib
+import http.client
 import importlib.util
 import io
 import json
@@ -116,6 +117,64 @@ class TestDatasBCB(unittest.TestCase):
                     A.ler_bcb([{"data": data, "valor": "0.48"}])
 
 
+class RespostaFalsa(io.BytesIO):
+    """Resposta HTTP simulada; com `erro`, a leitura do corpo falha no meio."""
+    def __init__(self, corpo=b"", erro=None):
+        super().__init__(corpo)
+        self.erro = erro
+
+    def read(self, *args):
+        if self.erro:
+            raise self.erro
+        return super().read(*args)
+
+
+class TestBaixarJson(unittest.TestCase):
+    """baixar_json de verdade, com urlopen simulado."""
+    def baixar(self, *respostas):
+        """Cada resposta e uma excecao (falha ao conectar) ou uma RespostaFalsa.
+        Devolve (resultado ou FalhaDownload, numero de tentativas)."""
+        fila, original = list(respostas), A.urllib.request.urlopen
+
+        def falso(req, timeout=None):
+            r = fila.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        A.urllib.request.urlopen = falso
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    resultado = A.baixar_json("https://exemplo.invalid/", espera=0)
+                except A.FalhaDownload as e:
+                    resultado = e
+        finally:
+            A.urllib.request.urlopen = original
+        return resultado, len(respostas) - len(fila)
+
+    def test_resposta_valida(self):
+        self.assertEqual(self.baixar(RespostaFalsa(b"[1]")), ([1], 1))
+
+    def test_falhas_de_rede_viram_falha_download(self):
+        falhas = {
+            "sem resposta": lambda: http.client.RemoteDisconnected("fechou"),
+            "conexao recusada": lambda: A.urllib.error.URLError("recusada"),
+            "corpo cortado": lambda: RespostaFalsa(erro=http.client.IncompleteRead(b"[", 9)),
+            "conexao caiu na leitura": lambda: RespostaFalsa(erro=ConnectionResetError("caiu")),
+            "tempo esgotado": lambda: RespostaFalsa(erro=TimeoutError("esgotado")),
+            "nao e JSON": lambda: RespostaFalsa(b"<html>"),
+        }
+        for nome, falha in falhas.items():
+            with self.subTest(nome):
+                resultado, tentativas = self.baixar(falha(), falha())
+                self.assertIsInstance(resultado, A.FalhaDownload)
+                self.assertEqual(tentativas, 2)
+
+    def test_segunda_tentativa_recupera(self):
+        self.assertEqual(self.baixar(http.client.RemoteDisconnected("fechou"),
+                                     RespostaFalsa(b"[1]")), ([1], 2))
+
+
 class TestPlanilha(Base):
     def test_serie_basica(self):
         s = self.serie
@@ -217,6 +276,37 @@ class TestCLI(Base):
                 cod, out = self.cli("--verificar")
                 self.assertEqual(cod, 1, out)
                 self.assertNotIn("Traceback", out)
+
+    def test_simular_nao_grava(self):
+        antes = self.bytes_ods()
+        cod, out = self.cli("--simular", "--fonte", self.json("normal.json", self.reg))
+        self.assertEqual(cod, 0, out)
+        self.assertIn("poder de compra", out)
+        self.assertEqual(self.bytes_ods(), antes)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "index.html")))
+
+    def test_modos_incompativeis_sao_recusados(self):
+        for modos in (("--simular", "--so-html"), ("--verificar", "--auditar")):
+            with self.subTest(modos):
+                cod, out = self.cli(*modos)
+                self.assertEqual(cod, 2, out)
+                self.assertIn("not allowed with", out)
+                self.assertFalse(os.path.exists(os.path.join(self.dir, "index.html")))
+
+    def test_planilha_corrompida_da_erro_claro(self):
+        with zipfile.ZipFile(self.ods) as z:
+            inicio = z.getinfo("content.xml").header_offset
+        danificada = bytearray(self.bytes_ods())
+        danificada[inicio + 200] ^= 0xFF
+        for nome, dados in (("nao e zip", b"lixo"), ("danificada", bytes(danificada))):
+            with open(self.ods, "wb") as fh:
+                fh.write(dados)
+            for modo in ("--verificar", "--auditar", "--simular"):
+                with self.subTest(nome, modo=modo):
+                    cod, out = self.cli(modo)
+                    self.assertEqual(cod, 1, out)
+                    self.assertIn("Erro ao ler ou gravar", out)
+                    self.assertNotIn("Traceback", out)
 
     def test_planilha_sem_grafico_nao_e_atualizada(self):
         with zipfile.ZipFile(self.ods) as z:
