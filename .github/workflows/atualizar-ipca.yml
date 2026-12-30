@@ -7,7 +7,7 @@ on:
     # começar muitas horas depois, até no dia seguinte.
     # O IBGE divulga o IPCA por volta do dia 10; a janela cobre adiantamentos
     # e atrasos. Depois do commit do mês, as execuções seguintes param cedo.
-    - cron: '23 12 7-14 * *'
+    - cron: '23 12 10-14 * *'
   workflow_dispatch:        # permite rodar na mão pela aba Actions
 
 permissions:
